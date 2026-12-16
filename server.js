@@ -178,7 +178,8 @@ export function photoApi(rootDir) {
     configureServer(server) {
       server.middlewares.use("/api", (req, res) => {
         handle(req, res).catch((err) => {
-          console.error(err);
+          if (err instanceof SyntaxError) err.status = 400; // a request body that isn't JSON
+          if (!err.status) console.error(err); // rejected requests are expected; only log real failures
           if (!res.headersSent) res.statusCode = err.status ?? 500;
           res.end(err.message);
         });

@@ -209,6 +209,9 @@ main { padding: 24px 28px 80px; max-width: 1600px; margin: 0 auto; }
 .meter i b { display: block; height: 100%; background: var(--accent); }
 .meter span:last-child { font-family: "JetBrains Mono", monospace; color: var(--muted); text-align: right; }
 
+.credits { text-align: center; color: var(--muted); font-size: 12px; padding: 0 16px 28px; }
+.credits a { color: inherit; }
+
 /* Friends */
 .status { align-items: center; }
 .btn:disabled { opacity: .45; cursor: default; filter: none; }

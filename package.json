@@ -1,16 +1,19 @@
 {
-  "name": "eye-photo-sorter",
+  "name": "trip-sorter",
   "version": "1.0.0",
-  "description": "Drop a folder of photos; Eye sorts them on-device in the browser",
-  "scripts": {
-    "dev": "vite",
-    "build": "vite build",
-    "preview": "vite preview",
-    "predev": "node scripts/copy-litert.js",
-    "prebuild": "node scripts/copy-litert.js"
-  },
-  "license": "ISC",
+  "private": true,
+  "description": "Sort a trip's photos and videos by friend, on-device (Eye + SFace face recognition), then copy them into folders",
+  "license": "MIT",
   "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "setup": "npm install && node scripts/get-model.js && npm test",
+    "dev": "vite",
+    "predev": "node scripts/copy-litert.js && node scripts/get-model.js",
+    "test": "node faces.test.mjs && node server.test.mjs"
+  },
   "dependencies": {
     "@desert-ant-labs/eye": "^4.1.0",
     "@litertjs/core": "^2.6.0",

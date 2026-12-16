@@ -38,7 +38,7 @@ try {
   assert.equal((await get(`/media?p=${encodeURIComponent("../../etc/hosts")}`)).status, 400);
 
   assert.equal((await get("/state", { method: "PUT", body: '{"names":{"a#0":"Friend"}}' })).status, 200);
-  assert.equal((await get("/state", { method: "PUT", body: "{broken" })).status, 500);
+  assert.equal((await get("/state", { method: "PUT", body: "{broken" })).status, 400);
   assert.deepEqual(await (await get("/state")).json(), { names: { "a#0": "Friend" } }); // broken save didn't replace it
 
   const groups = { "Friend A": ["a/20261127_094734.jpg", "b/20261127_094734.jpg", "b/x.heic"], "Places & nature": ["a/clip.mp4"] };
