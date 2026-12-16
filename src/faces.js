@@ -54,7 +54,7 @@ export async function embedFaces(bitmap, analysis) {
     const { box, landmarks, pose } = face;
     const wPx = (box.x1 - box.x0) * W, hPx = (box.y1 - box.y0) * H;
     if (Math.min(wPx, hPx) < MIN_FACE_PX || landmarks?.length !== 5 || Math.abs(pose?.yaw ?? 0) > MAX_YAW) continue;
-    // Statues, paintings and faces on screens aren't friends (Vietnam has a lot of Buddhas).
+    // Statues, paintings and faces on screens aren't friends (temples are full of Buddhas).
     if ((analysis.details?.faces?.[i]?.isReal ?? 1) < 0.5) continue;
 
     const t = similarityTransform(landmarks.map((p) => [p.x * W, p.y * H]), REF);
