@@ -1,6 +1,6 @@
 Trip Sorter: third-party notices
 
-The MIT license above covers the Trip Sorter additions and changes by Manas Singh.
+The MIT license in LICENSE covers the Trip Sorter additions and changes by Manas Singh.
 It does not relicense work by others that this repository builds on or uses:
 
 - Eye Photo Sorter (the base of this app: the page layout, styles, performance
