@@ -226,4 +226,4 @@ That license covers the additions and changes in this repository by Manas Singh.
 - The SFace model is Apache-2.0.
 - The sample photos carry the licenses listed above.
 
-The full notices are in [LICENSE](LICENSE).
+The full notices are in [NOTICE](NOTICE).

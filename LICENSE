@@ -19,23 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
---------------------------------------------------------------------------------
-Third-party notices
-
-The MIT license above covers the Trip Sorter additions and changes by Manas Singh.
-It does not relicense work by others that this repository builds on or uses:
-
-- Eye Photo Sorter (the base of this app: the page layout, styles, performance
-  panel and photo pipeline in index.html, src/main.js, src/style.css,
-  vite.config.js and scripts/copy-litert.js), by Andris Gauračs,
-  https://github.com/andrisgauracs/eye-photo-sorter. That repository was
-  published without a license file; its original code remains © Andris Gauračs.
-- Sample photos in sample-photos/: CC0, public domain and CC BY, credited
-  per file in sample-photos-CREDITS.md.
-- Eye and the Desert Ant SDK (@desert-ant-labs/eye, installed from npm, not
-  included here): Desert Ant Labs Source-Available License,
-  https://license.desertant.com/
-- SFace face-recognition model (downloaded by scripts/get-model.js, not included
-  here): Apache License 2.0, OpenCV, https://github.com/opencv/opencv_zoo
-- ONNX Runtime Web and LiteRT.js (installed from npm): MIT and Apache 2.0.
