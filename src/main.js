@@ -1,4 +1,5 @@
-import { Eye } from "@desert-ant-labs/eye";
+import { Eye, Analysis } from "@desert-ant-labs/eye";
+import { loadFaceModel, embedFaces, clusterFaces, toB64, fromB64 } from "./faces.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -6,9 +7,13 @@ const $ = (id) => document.getElementById(id);
 // and moving fewer pixels into the model keeps throughput up.
 const MAX_SIDE = 1024;
 const LANES = Number(new URLSearchParams(location.search).get("lanes")) || 6;
-const IMAGE_EXT = /\.(jpe?g|png|webp|gif|bmp|avif)$/i;
+const VIDEO_POINTS = [0.15, 0.5, 0.85]; // where in each video a frame is taken
+// "layout" (crops, framing) isn't used here; skipping it makes each photo about 25% faster.
+const PARTS = { parts: ["photo", "faces", "sharpness"] };
+const STATE_VERSION = 2; // bump when the saved analysis changes meaning
 
-const items = []; // { file, url, tile, analysis, ms, error, lane, t0, t1, t2 }
+const items = []; // { index, path, size, video, url, thumb, analysis, faces, ms, error, tile, lane, t0, t1, t2 }
+let root = "";
 let eye = null;
 let eyeReady = null;
 let queue = [];
@@ -24,25 +29,46 @@ let view = "all";
 const lastCounts = {};
 const perf = { backend: "", gpu: "", loadMs: 0, singleMs: 0, rateSamples: [], peak: 0, bytes: 0 };
 
+// Friends: faces grouped into people; names are stored per face so they survive regrouping.
+let names = {}; // "<path>#<face index>" -> friend name
+let people = []; // [{ id, faces, items: Set<item index>, name, cover }]
+let friendsByItem = new Map(); // item index -> Set of friend names
+let selected = null; // { type: "group", id } or { type: "friend", name }
+let friendsVersion = 0; // bumped when groups, names or the selection change; the Friends view only rebuilds then
+
 // ---------- categories ----------
 
 // Group shots often have one face sitting right at the 0.5 cutoff; 0.75 keeps the clear cases.
 const eyesClosed = (a) => (a.confidence("eyes_closed") ?? 0) >= 0.75;
 
 const isPhoto = (a) => a.kind === "photo" || a.kind === "selfie" || a.kind === null;
+const isStill = (it) => !it.video && isPhoto(it.analysis);
+const isDoc = (a) => ["receipt", "screenshot", "document", "whiteboard", "id_card"].some((t) => a.kind === t || a.has(t));
+
+const NATURE = "Places & nature";
+const OTHERS = "Other people";
+const DOCS = "Screenshots & documents";
+const UNSORTED = "Could not read";
+
+/** The folders an item is copied into. A photo with three friends goes into all three. */
+function groupsOf(it) {
+  if (!it.analysis) return [UNSORTED];
+  const friends = friendsByItem.get(it.index);
+  if (friends?.size) return [...friends];
+  if (!it.video && isDoc(it.analysis)) return [DOCS];
+  return it.faces.length ? [OTHERS] : [NATURE];
+}
 
 const CATEGORIES = [
   { id: "all", label: "All", test: () => true },
-  { id: "receipt", label: "Receipts", test: (a) => a.kind === "receipt" || a.has("receipt") },
-  { id: "screenshot", label: "Screenshots", test: (a) => a.kind === "screenshot" || a.has("screenshot") },
-  { id: "document", label: "Documents", test: (a) => ["document", "whiteboard", "id_card"].some((t) => a.kind === t || a.has(t)) },
-  { id: "people", label: "People", test: (a) => isPhoto(a) && (a.has("people") || (a.faces?.length ?? 0) > 0) },
-  { id: "pets", label: "Pets", test: (a) => isPhoto(a) && (a.has("pet") || (a.pets?.length ?? 0) > 0) },
-  { id: "blurry", label: "Blurry", test: (a) => isPhoto(a) && a.has("blurry") },
-  { id: "eyes", label: "Eyes closed", test: (a) => eyesClosed(a) },
+  { id: "friends", label: "Friends", test: (a, it) => (friendsByItem.get(it.index)?.size ?? 0) > 0 },
+  { id: "nature", label: NATURE, test: (a, it) => groupsOf(it)[0] === NATURE },
+  { id: "others", label: OTHERS, test: (a, it) => groupsOf(it)[0] === OTHERS },
+  { id: "docs", label: DOCS, test: (a, it) => groupsOf(it)[0] === DOCS },
+  { id: "videos", label: "Videos", test: (a, it) => it.video },
+  { id: "blurry", label: "Blurry", test: (a, it) => isStill(it) && a.has("blurry") },
   { id: "dupes", label: "Duplicates", test: (a, it) => duplicateGroups.some((g) => g.includes(it.index)) },
   { id: "best", label: "Best shots", test: (a, it) => bestShots.has(it.index) },
-  { id: "cleanup", label: "Safe to delete", test: (a, it) => duplicateExtras.has(it.index) || (isPhoto(a) && a.has("blurry")) },
 ];
 
 // ---------- model ----------
@@ -78,6 +104,7 @@ async function loadEye(accelerator) {
     onProgress: (f) => {
       $("load-bar").style.width = `${Math.round(f * 100)}%`;
       $("load-text").textContent = `Downloading model… ${Math.round(f * 100)}%`;
+      $("model").textContent = `model ${Math.round(f * 100)}%`;
     },
   });
   $("load-text").textContent = "Warming up…";
@@ -95,6 +122,7 @@ async function loadEye(accelerator) {
 async function initModel() {
   $("load").hidden = false;
   const t0 = performance.now();
+  const facesReady = loadFaceModel();
   let backend = await pickBackend();
   try {
     eye = await loadEye(backend);
@@ -104,7 +132,8 @@ async function initModel() {
     backend = "wasm";
     eye = await loadEye(backend);
   }
-  if (import.meta.env.DEV) window.eye = eye;
+  await facesReady;
+  if (import.meta.env.DEV) Object.assign(window, { eye, app: { items, people: () => people } });
   const pill = $("backend");
   pill.textContent = backend === "webgpu" ? "WebGPU" : "WebAssembly (CPU)";
   pill.className = `pill ${backend === "webgpu" ? "gpu" : "cpu"}`;
@@ -117,47 +146,68 @@ async function initModel() {
 
 // ---------- files ----------
 
-async function filesFromDrop(dataTransfer) {
-  const entries = [...dataTransfer.items].map((i) => i.webkitGetAsEntry?.()).filter(Boolean);
-  if (!entries.length) return [...dataTransfer.files];
-  const out = [];
-  const walk = async (entry) => {
-    if (entry.isFile) {
-      out.push(await new Promise((res, rej) => entry.file(res, rej)));
-    } else if (entry.isDirectory) {
-      const reader = entry.createReader();
-      let batch;
-      do {
-        batch = await new Promise((res, rej) => reader.readEntries(res, rej));
-        for (const e of batch) await walk(e);
-      } while (batch.length);
-    }
-  };
-  for (const e of entries) await walk(e);
-  return out;
+const mediaUrl = (p) => `/api/media?p=${encodeURIComponent(p)}`;
+
+async function getJson(url, init) {
+  const r = await fetch(url, init);
+  if (!r.ok) throw new Error(`${url}: ${r.status} ${await r.text()}`);
+  return r.json();
 }
 
-function addFiles(files) {
-  const images = files
-    .filter((f) => !f.name.startsWith(".") && (f.type.startsWith("image/") || IMAGE_EXT.test(f.name)))
-    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
-  if (!images.length) return;
+// Capture time from names like 20261127_094734.heic or PXL_20261127_094734123.jpg, in seconds.
+function dateOf(p) {
+  const m = /(20\d\d)(\d\d)(\d\d)_(\d\d)(\d\d)(\d\d)/.exec(p.split("/").pop());
+  return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) / 1000 : null;
+}
+
+async function start() {
+  let list, saved;
+  try {
+    [list, saved] = await Promise.all([getJson("/api/list"), getJson("/api/state")]);
+  } catch (err) {
+    console.error(err);
+    $("drop-title").textContent = "No photo folder";
+    $("drop-text").textContent = 'Start the app with: PHOTOS_DIR="/path/to/photos" npm run dev';
+    return;
+  }
+  root = list.root;
+  // Results saved by an older version of the app are analysed again.
+  if (saved.v !== STATE_VERSION) saved = { names: saved.names };
+  names = saved.names ?? {};
+  $("folder").textContent = root;
+  const videos = list.files.filter((f) => f.video).length;
+  $("drop-text").textContent = `${list.files.length - videos} photos and ${videos} videos in ${root}`;
+
+  for (const f of list.files) {
+    const item = { index: items.length, path: f.p, size: f.size, video: f.video, url: mediaUrl(f.p), thumb: null, analysis: null, faces: [], ms: 0, error: null };
+    const s = saved.items?.[f.p];
+    if (s) {
+      try {
+        item.analysis = Analysis.fromJSON(s.a);
+        item.faces = s.faces.map((x) => ({ box: x.box, q: x.q, t: x.t, e: fromB64(x.e) }));
+        item.thumb = s.thumb ?? null;
+      } catch (err) {
+        console.warn("saved result unreadable, analysing again", f.p, err);
+        item.analysis = null;
+      }
+    }
+    item.tile = makeTile(item);
+    items.push(item);
+    if (!item.analysis) queue.push(item);
+  }
+  doneCount = items.length - queue.length;
+  items.forEach(updateTile);
 
   $("drop").hidden = true;
   $("run").hidden = false;
-
-  for (const file of images) {
-    const item = { index: items.length, file, url: URL.createObjectURL(file), analysis: null, ms: 0, error: null };
-    item.tile = makeTile(item);
-    items.push(item);
-    queue.push(item);
-  }
+  recompute();
   render();
-  run();
+  if (queue.length) run();
+  else { finishedAt = startedAt = performance.now(); $("export").disabled = false; }
 }
 
-async function decode(file) {
-  const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+async function decode(blob) {
+  const bitmap = await createImageBitmap(blob, { imageOrientation: "from-image" });
   const scale = MAX_SIDE / Math.max(bitmap.width, bitmap.height);
   if (scale >= 1) return bitmap;
   const small = await createImageBitmap(bitmap, {
@@ -169,13 +219,116 @@ async function decode(file) {
   return small;
 }
 
+/** A few still frames from a video, scaled like photos. */
+function videoFrames(url) {
+  return new Promise((resolve, reject) => {
+    const v = document.createElement("video");
+    v.muted = true;
+    v.preload = "auto";
+    const stop = () => { clearTimeout(timer); v.removeAttribute("src"); v.load(); };
+    const fail = (err) => { stop(); reject(err); };
+    const timer = setTimeout(() => fail(new Error("video took too long to open")), 60000);
+    v.onerror = () => fail(new Error("this browser can't play this video"));
+    v.onloadeddata = async () => {
+      v.onloadeddata = null;
+      try {
+        const d = Number.isFinite(v.duration) ? v.duration : 0;
+        const scale = Math.min(1, MAX_SIDE / Math.max(v.videoWidth, v.videoHeight));
+        const size = { resizeWidth: Math.round(v.videoWidth * scale), resizeHeight: Math.round(v.videoHeight * scale), resizeQuality: "high" };
+        const frames = [];
+        for (const at of VIDEO_POINTS) {
+          const seeked = new Promise((r) => v.addEventListener("seeked", r, { once: true }));
+          v.currentTime = d * at;
+          await seeked;
+          frames.push(await createImageBitmap(v, size));
+        }
+        stop();
+        resolve(frames);
+      } catch (err) { fail(err); }
+    };
+    v.src = url;
+  });
+}
+
+async function thumbnail(bitmap, width = 360) {
+  const h = Math.round((bitmap.height / bitmap.width) * width);
+  const c = new OffscreenCanvas(width, h);
+  c.getContext("2d").drawImage(bitmap, 0, 0, width, h);
+  const blob = await c.convertToBlob({ type: "image/jpeg", quality: 0.72 });
+  return new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(blob); });
+}
+
+async function analyzeImage(item) {
+  const r = await fetch(item.url);
+  if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+  const bitmap = await decode(await r.blob());
+  item.t1 = performance.now();
+  try {
+    item.analysis = await eye.analyze(bitmap, PARTS);
+    item.faces = await embedFaces(bitmap, item.analysis);
+  } finally {
+    bitmap.close();
+  }
+}
+
+// A video counts as one item: its faces are the faces in all its frames, its look is the frame with most faces.
+async function analyzeVideo(item) {
+  const frames = await videoFrames(item.url);
+  item.t1 = performance.now();
+  try {
+    let best = null;
+    const perFrame = [];
+    for (const f of frames) {
+      const a = await eye.analyze(f, PARTS);
+      perFrame.push(await embedFaces(f, a));
+      if (!best || (a.faces?.length ?? 0) > (best.a.faces?.length ?? 0)) best = { a, f, k: perFrame.length - 1 };
+    }
+    // t marks faces from the thumbnail frame: only their boxes line up with the saved thumbnail.
+    item.faces = perFrame.flatMap((faces, k) => faces.map((x) => ({ ...x, t: k === best.k })));
+    item.thumb = await thumbnail(best.f);
+    item.analysis = best.a;
+  } finally {
+    frames.forEach((f) => f.close());
+  }
+}
+
+// ---------- saving progress ----------
+
+let saveChain = Promise.resolve();
+let saveTimer = 0;
+function scheduleSave(delay = 3000) {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => { saveChain = saveChain.then(save); }, delay);
+}
+
+async function save() {
+  const out = { v: STATE_VERSION, names, items: {} };
+  for (const it of items) {
+    if (!it.analysis) continue;
+    out.items[it.path] = {
+      a: it.analysis,
+      faces: it.faces.map((f) => ({ box: f.box, q: f.q, t: f.t, e: toB64(f.e) })),
+      thumb: it.thumb ?? undefined,
+    };
+  }
+  try {
+    await getJson("/api/state", { method: "PUT", body: JSON.stringify(out) });
+    $("saved").textContent = "progress saved";
+  } catch (err) {
+    console.error(err);
+    $("saved").textContent = "could not save progress";
+  }
+}
+
 // ---------- pipeline ----------
 
 async function run() {
   if (running) return;
   running = true;
+  $("export").disabled = true;
   await eyeReady;
-  // Time from the first photo the model sees, not from the drop, so model loading isn't counted.
+  if (!eye) { running = false; return; }
+  // Time from the first photo the model sees, not from the start, so model loading isn't counted.
   startedAt = performance.now();
   runStartDone = doneCount;
   tick();
@@ -194,6 +347,8 @@ async function run() {
   drawCharts();
   renderMeta();
   renderSummary();
+  scheduleSave(0);
+  $("export").disabled = false;
 }
 
 async function lane(laneIndex) {
@@ -202,24 +357,19 @@ async function lane(laneIndex) {
     item.lane = laneIndex;
     item.t0 = performance.now();
     try {
-      const bitmap = await decode(item.file);
-      item.t1 = performance.now();
-      try {
-        item.analysis = await eye.analyze(bitmap);
-      } finally {
-        bitmap.close();
-      }
+      await (item.video ? analyzeVideo(item) : analyzeImage(item));
       item.t2 = performance.now();
       item.ms = item.t2 - item.t1;
-      perf.bytes += item.file.size;
+      perf.bytes += item.size;
     } catch (err) {
       item.t2 = performance.now();
+      item.t1 ??= item.t2;
       item.error = err;
-      console.warn(item.file.name, err);
+      console.warn(item.path, err);
     }
     doneCount++;
     updateTile(item);
-    if (doneCount % 20 === 0) recompute();
+    if (doneCount % 100 === 0) { recompute(); scheduleSave(); }
     scheduleRender();
   }
 }
@@ -227,16 +377,57 @@ async function lane(laneIndex) {
 function recompute() {
   const done = items.filter((it) => it.analysis);
   // Only camera photos count as bursts; two receipts from the same shop aren't duplicates to delete.
-  const photos = done.filter((it) => isPhoto(it.analysis));
-  duplicateGroups = Eye.duplicates(photos.map((it) => it.analysis)).map((g) => g.map((i) => photos[i].index));
+  const photos = done.filter(isStill);
+  duplicateGroups = Eye.duplicates(photos.map((it) => it.analysis), { dates: photos.map((it) => dateOf(it.path)) })
+    .map((g) => g.map((i) => photos[i].index));
   duplicateExtras = new Set(duplicateGroups.flatMap((g) => g.slice(1)));
 
-  const ranked = done
-    .filter((it) => isPhoto(it.analysis) && !it.analysis.has("blurry") && !eyesClosed(it.analysis)
-      && !duplicateExtras.has(it.index) && it.analysis.scores)
+  const ranked = photos
+    .filter((it) => !it.analysis.has("blurry") && !eyesClosed(it.analysis) && !duplicateExtras.has(it.index) && it.analysis.scores)
     .sort((a, b) => b.analysis.scores.aesthetic - a.analysis.scores.aesthetic);
-  bestShots = new Set(ranked.slice(0, Math.max(6, Math.round(done.length * 0.1))).map((it) => it.index));
+  bestShots = new Set(ranked.slice(0, Math.max(6, Math.round(photos.length * 0.1))).map((it) => it.index));
+  recomputePeople();
   for (const it of done) updateTile(it);
+}
+
+function recomputePeople() {
+  const all = [];
+  for (const it of items) it.faces.forEach((f, k) => all.push({ ...f, item: it.index, key: `${it.path}#${k}` }));
+  people = clusterFaces(all).map((members, id) => {
+    const faces = members.map((i) => all[i]); // best face first
+    const tally = {};
+    for (const f of faces) if (names[f.key]) tally[names[f.key]] = (tally[names[f.key]] ?? 0) + 1;
+    const name = Object.entries(tally).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
+    const cover = faces.find((f) => !items[f.item].video || f.t) ?? faces[0];
+    return { id, faces, items: new Set(faces.map((f) => f.item)), name, cover };
+  }).sort((a, b) => b.items.size - a.items.size);
+  indexFriends();
+  friendsVersion++;
+}
+
+function indexFriends() {
+  friendsByItem = new Map();
+  for (const p of people) {
+    if (!p.name) continue;
+    for (const i of p.items) {
+      if (!friendsByItem.has(i)) friendsByItem.set(i, new Set());
+      friendsByItem.get(i).add(p.name);
+    }
+  }
+}
+
+function nameGroup(person, value) {
+  const name = value.trim().replace(/\s+/g, " ");
+  for (const f of person.faces) {
+    if (name) names[f.key] = name;
+    else delete names[f.key];
+  }
+  person.name = name;
+  indexFriends();
+  friendsVersion++;
+  items.forEach(updateTile);
+  scheduleSave(300);
+  render();
 }
 
 // ---------- rendering ----------
@@ -245,8 +436,8 @@ function makeTile(item) {
   const el = document.createElement("button");
   el.className = "tile";
   el.innerHTML = `<img loading="lazy" decoding="async" alt="">`;
-  el.querySelector("img").src = item.url;
-  el.title = item.file.name;
+  if (!item.video) el.querySelector("img").src = item.url;
+  el.title = item.path;
   el.addEventListener("click", () => showDetail(item));
   return el;
 }
@@ -254,19 +445,22 @@ function makeTile(item) {
 function updateTile(item) {
   const el = item.tile;
   const a = item.analysis;
+  const img = el.querySelector("img");
+  if (item.video && item.thumb && img.getAttribute("src") !== item.thumb) img.src = item.thumb;
   el.classList.toggle("done", !!a || !!item.error);
   el.querySelectorAll(".badge, .flags, .ms").forEach((n) => n.remove());
   if (item.error) {
     el.insertAdjacentHTML("beforeend", `<span class="badge">unreadable</span>`);
     return;
   }
+  if (item.video) el.insertAdjacentHTML("beforeend", `<span class="badge video">▶ video</span>`);
   if (!a) return;
-  if (a.kind && a.kind !== "photo") {
+  if (!item.video && a.kind && a.kind !== "photo") {
     el.insertAdjacentHTML("beforeend", `<span class="badge ${a.kind}">${a.kind.replaceAll("_", " ")}</span>`);
   }
   const flags = [];
-  if (isPhoto(a) && a.has("blurry")) flags.push(`<span class="flag">blurry</span>`);
-  if (eyesClosed(a)) flags.push(`<span class="flag">eyes closed</span>`);
+  for (const n of friendsByItem.get(item.index) ?? []) flags.push(`<span class="flag friend">${escape(n)}</span>`);
+  if (isStill(item) && a.has("blurry")) flags.push(`<span class="flag">blurry</span>`);
   if (duplicateExtras.has(item.index)) flags.push(`<span class="flag">duplicate</span>`);
   if (view === "dupes" && duplicateGroups.some((g) => g[0] === item.index)) flags.push(`<span class="flag keep">keep</span>`);
   if (view === "best" && a.scores) flags.push(`<span class="flag score">★ ${Math.round(a.scores.aesthetic * 100)}</span>`);
@@ -292,7 +486,7 @@ function renderChips() {
       b.className = "chip";
       b.dataset.id = cat.id;
       b.innerHTML = `<span>${cat.label}</span><span class="n">0</span>`;
-      b.addEventListener("click", () => { view = cat.id; items.forEach(updateTile); render(); });
+      b.addEventListener("click", () => { view = cat.id; selected = null; friendsVersion++; items.forEach(updateTile); render(); });
       nav.append(b);
     }
   }
@@ -308,7 +502,8 @@ function renderChips() {
       lastCounts[cat.id] = n;
     }
     b.setAttribute("aria-pressed", String(view === cat.id));
-    b.classList.toggle("empty", n === 0 && cat.id !== "all");
+    // Friends is where naming happens, so it never looks disabled.
+    b.classList.toggle("empty", n === 0 && cat.id !== "all" && cat.id !== "friends");
   }
 }
 
@@ -319,6 +514,110 @@ function grid(list) {
   return g;
 }
 
+function faceThumb(face, size = 96) {
+  const it = items[face.item];
+  const el = document.createElement("span");
+  el.className = "face";
+  const w = face.box.x1 - face.box.x0, h = face.box.y1 - face.box.y0;
+  Object.assign(el.style, {
+    width: `${size}px`,
+    height: `${size}px`,
+    backgroundImage: `url("${it.video ? it.thumb : it.url}")`,
+    backgroundSize: `${100 / w}% ${100 / h}%`,
+    backgroundPosition: `${w < 1 ? (face.box.x0 / (1 - w)) * 100 : 0}% ${h < 1 ? (face.box.y0 / (1 - h)) * 100 : 0}%`,
+  });
+  return el;
+}
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+function renderFriends() {
+  const box = document.createElement("div");
+  box.className = "friends";
+
+  // Everyone named so far, with all their groups joined.
+  const named = new Map();
+  for (const p of people) {
+    if (!p.name) continue;
+    const f = named.get(p.name) ?? { items: new Set(), cover: p.cover };
+    p.items.forEach((i) => f.items.add(i));
+    named.set(p.name, f);
+  }
+  const hint = document.createElement("p");
+  hint.className = "hint";
+  hint.textContent = running
+    ? "Faces are still being found; the groups below grow as photos are analysed. You can start naming now."
+    : "Each card is one person as the app sees them, biggest first. Type a name and press Enter. Give two cards the same name to join them. Leave strangers blank.";
+  box.append(hint);
+
+  if (named.size) {
+    const row = document.createElement("div");
+    row.className = "named";
+    for (const [name, f] of [...named].sort((a, b) => b[1].items.size - a[1].items.size)) {
+      const b = document.createElement("button");
+      b.className = "chip";
+      b.setAttribute("aria-pressed", String(selected?.type === "friend" && selected.name === name));
+      b.append(faceThumb(f.cover, 28));
+      b.insertAdjacentHTML("beforeend", `<span>${escape(name)}</span><span class="n">${f.items.size}</span>`);
+      b.addEventListener("click", () => { selected = { type: "friend", name }; friendsVersion++; render(); showSelection(); });
+      row.append(b);
+    }
+    box.append(row);
+  }
+
+  const list = document.createElement("datalist");
+  list.id = "friend-names";
+  for (const name of named.keys()) list.append(new Option(name));
+  box.append(list);
+
+  const cards = document.createElement("div");
+  cards.className = "people";
+  const shown = people.filter((p) => p.items.size >= 2).slice(0, 200);
+  for (const p of shown) {
+    const card = document.createElement("div");
+    card.className = "person";
+    card.classList.toggle("on", selected?.type === "group" && selected.id === p.id);
+    const face = document.createElement("button");
+    face.className = "face-btn";
+    face.title = "Show these photos";
+    face.append(faceThumb(p.cover));
+    face.addEventListener("click", () => { selected = { type: "group", id: p.id }; friendsVersion++; render(); showSelection(); });
+    const input = document.createElement("input");
+    input.setAttribute("list", "friend-names");
+    input.placeholder = "Name…";
+    input.value = p.name;
+    input.addEventListener("change", () => nameGroup(p, input.value));
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") input.blur(); });
+    const n = document.createElement("span");
+    n.className = "count";
+    n.textContent = plural(p.items.size, "photo");
+    card.append(face, input, n);
+    cards.append(card);
+  }
+  box.append(cards);
+  const rest = people.length - shown.length;
+  if (rest > 0) {
+    const note = document.createElement("p");
+    note.className = "hint";
+    note.textContent = `${plural(rest, "more face")} seen in only one photo each (mostly strangers) are not shown.`;
+    box.append(note);
+  }
+
+  if (selected) {
+    const its = selected.type === "group"
+      ? [...(people.find((p) => p.id === selected.id)?.items ?? [])]
+      : items.filter((it) => friendsByItem.get(it.index)?.has(selected.name)).map((it) => it.index);
+    const h = document.createElement("h3");
+    h.className = "sel-title";
+    h.textContent = selected.type === "friend" ? `${selected.name} · ${plural(its.length, "photo")}` : plural(its.length, "photo");
+    box.append(h, grid(its.sort((a, b) => a - b).map((i) => items[i])));
+  }
+  return box;
+}
+
+// The chosen person's photos are listed under all the cards; bring them into view.
+const showSelection = () => document.querySelector(".sel-title")?.scrollIntoView({ behavior: "smooth", block: "start" });
+
 function render() {
   renderChips();
   updateStats();
@@ -328,6 +627,11 @@ function render() {
 
   if (view === "all") {
     content = grid(items);
+  } else if (view === "friends") {
+    // Rebuild only when something changed, and never under someone typing a name.
+    if (host.dataset.friendsVersion === String(friendsVersion)) return;
+    if (host.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;
+    content = renderFriends();
   } else if (view === "dupes") {
     content = document.createElement("div");
     content.className = "groups";
@@ -344,12 +648,13 @@ function render() {
     content = grid(matching(cat));
   }
 
-  if (view !== "all" && !content.querySelector(".tile")) {
+  if (view !== "all" && view !== "friends" && !content.querySelector(".tile")) {
     content = document.createElement("p");
     content.className = "empty-note";
     content.textContent = running ? "Nothing here yet…" : "Nothing in this folder.";
   }
   host.replaceChildren(content);
+  host.dataset.friendsVersion = view === "friends" ? String(friendsVersion) : "";
 }
 
 function updateStats() {
@@ -497,16 +802,15 @@ function renderSummary() {
   if (!ran.length) return;
   const secs = (finishedAt - startedAt) / 1000;
   const rate = ran.length / secs;
-  const tenK = 10000 / rate;
-  const tenKText = tenK < 90 ? `${Math.round(tenK)} s` : `${Math.round(tenK / 60)} min`;
   $("summary").innerHTML = `
-    <h2><b>${ran.length} photos</b> sorted in <b>${secs.toFixed(1)} s</b></h2>
+    <h2><b>${ran.length} photos and videos</b> sorted in <b>${secs >= 90 ? `${Math.round(secs / 60)} min` : `${secs.toFixed(1)} s`}</b></h2>
     <div class="facts">
-      <div class="fact"><b>${rate.toFixed(1)}</b><span>photos / s</span></div>
-      <div class="fact"><b>${Math.round(rate * 60)}</b><span>photos / min</span></div>
-      <div class="fact"><b>${tenKText}</b><span>for 10,000 photos</span></div>
+      <div class="fact"><b>${rate.toFixed(1)}</b><span>per second</span></div>
+      <div class="fact"><b>${people.filter((p) => p.items.size >= 2).length}</b><span>people seen more than once</span></div>
+      <div class="fact"><b>${items.filter((it) => it.error).length}</b><span>could not be read</span></div>
       <div class="fact"><b>0</b><span>photos uploaded</span></div>
-    </div>`;
+    </div>
+    <p class="hint">Next: open <b>Friends</b> and name everyone, then press <b>Copy into folders</b>.</p>`;
   $("summary").hidden = false;
 }
 
@@ -518,21 +822,22 @@ const pct = (v) => `${Math.round(v * 100)}`;
 
 function showDetail(item) {
   const a = item.analysis;
-  $("detail-img").src = item.url;
+  $("detail-img").src = item.video ? (item.thumb ?? "") : item.url;
   const body = $("detail-body");
   if (!a) {
-    body.innerHTML = `<h2>${escape(item.file.name)}</h2><p class="empty-note">${item.error ? "Could not read this file." : "Not analyzed yet."}</p>`;
+    body.innerHTML = `<h2>${escape(item.path)}</h2><p class="empty-note">${item.error ? `Could not read this file: ${escape(item.error.message ?? "")}` : "Not analyzed yet."}</p>`;
   } else {
     const tags = Object.entries(a.confidences).filter(([, v]) => v >= 0.5).sort((x, y) => y[1] - x[1]).slice(0, 14);
     const meters = tags.map(([k, v]) =>
       `<div class="meter"><span>${k.replaceAll("_", " ")}</span><i><b style="width:${pct(v)}%"></b></i><span>${pct(v)}%</span></div>`).join("");
     const s = a.scores;
     body.innerHTML = `
-      <h2>${escape(item.file.name)}</h2>
+      <h2>${escape(item.path)}</h2>
       <div class="kv">
-        <span>Type</span><span>${a.kind ?? "—"}</span>
+        <span>Goes to</span><span>${groupsOf(item).map(escape).join(", ")}</span>
+        <span>Type</span><span>${item.video ? "video" : a.kind ?? "—"}</span>
         <span>Model latency</span><span>${Math.round(item.ms)} ms</span>
-        <span>Faces</span><span>${a.faces?.length ?? 0}</span>
+        <span>Faces</span><span>${a.faces?.length ?? 0} found, ${item.faces.length} clear enough to recognise</span>
         ${s ? `<span>Aesthetic</span><span>${pct(s.aesthetic)} / 100</span>
         <span>Keeper</span><span>${pct(s.keeper)} / 100</span>` : ""}
       </div>
@@ -542,40 +847,47 @@ function showDetail(item) {
 }
 
 function escape(s) {
-  return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 }
 
 $("detail-close").addEventListener("click", () => { $("detail").hidden = true; });
 addEventListener("keydown", (e) => { if (e.key === "Escape") $("detail").hidden = true; });
 
-// ---------- input ----------
+// ---------- copy into folders ----------
 
-$("pick-folder").addEventListener("change", (e) => addFiles([...e.target.files]));
-$("pick-files").addEventListener("change", (e) => addFiles([...e.target.files]));
-
-// Show the overlay while dragover keeps firing; enter/leave counting gets stuck on some drags.
-let veilTimer = 0;
-function setVeil(on) {
-  $("dropveil").hidden = !on;
-  $("drop").classList.toggle("over", on);
+async function exportAll() {
+  const groups = {};
+  for (const it of items) for (const g of groupsOf(it)) (groups[g] ??= []).push(it.path);
+  const friendCount = new Set(people.filter((p) => p.name).map((p) => p.name)).size;
+  const lines = Object.entries(groups).sort((a, b) => b[1].length - a[1].length).map(([g, l]) => `  ${g}: ${l.length}`);
+  const ok = confirm(
+    `Copy into ${root}/_sorted/ ?\n\n${lines.join("\n")}\n\n` +
+    (friendCount ? "" : "No friends are named yet, so every photo with faces goes to “Other people”.\n\n") +
+    "Your original files stay where they are. On an APFS drive the copies are clones and take almost no extra space.",
+  );
+  if (!ok) return;
+  await saveChain;
+  const r = await getJson("/api/export", { method: "POST", body: JSON.stringify({ groups }) }).catch((err) => ({ error: err.message }));
+  if (r.error) { $("export-status").textContent = r.error; return; }
+  $("export").disabled = true;
+  const poll = async () => {
+    const j = await getJson("/api/export");
+    $("export-status").textContent = j.running
+      ? `Copying… ${j.done} / ${j.total}`
+      : `Done: ${j.copied} copied${j.skipped ? `, ${j.skipped} already there` : ""}${j.errors.length ? `, ${j.errors.length} failed (see console)` : ""} → ${j.out}`;
+    if (j.running) setTimeout(poll, 500);
+    else { $("export").disabled = false; if (j.errors.length) console.warn("copy errors", j.errors); }
+  };
+  poll();
 }
-addEventListener("dragover", (e) => {
-  e.preventDefault();
-  setVeil(true);
-  clearTimeout(veilTimer);
-  veilTimer = setTimeout(() => setVeil(false), 150);
-});
-addEventListener("drop", async (e) => {
-  e.preventDefault();
-  clearTimeout(veilTimer);
-  setVeil(false);
-  addFiles(await filesFromDrop(e.dataTransfer));
-});
 
-// Start downloading the model right away so it's ready before the first drop.
+$("export").addEventListener("click", exportAll);
+
+// Start downloading the models right away; the file list loads meanwhile.
 eyeReady = initModel().catch((err) => {
   console.error(err);
   $("load").hidden = false;
-  $("load-text").textContent = `Could not load Eye: ${err.message}`;
+  $("load-text").textContent = `Could not load the models: ${err.message}`;
   $("backend").textContent = "error";
 });
+start();

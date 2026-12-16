@@ -13,7 +13,8 @@
   "type": "module",
   "dependencies": {
     "@desert-ant-labs/eye": "^4.1.0",
-    "@litertjs/core": "^2.6.0"
+    "@litertjs/core": "^2.6.0",
+    "onnxruntime-web": "^1.31.1"
   },
   "devDependencies": {
     "vite": "^6.4.5"

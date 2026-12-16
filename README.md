@@ -1,3 +1,32 @@
+# Trip Sorter (built on Eye Photo Sorter)
+
+Sorts a trip's photos **and videos** by friend, on this Mac. Nothing is uploaded.
+
+```bash
+npm install
+PHOTOS_DIR="/path/to/trip-photos" npm run dev     # then open http://localhost:5173 in Chrome
+```
+
+1. The app reads every photo and video under `PHOTOS_DIR` (subfolders included). HEIC is converted for the browser with macOS's `sips`; videos are sampled at 3 frames.
+2. **Eye** finds each face and its landmarks; **SFace** (OpenCV, Apache-2.0, `public/models/sface.onnx`) turns it into a fingerprint, and matching faces are grouped into one person. Statues and tiny background faces are skipped.
+3. Open **Friends**, type a name under each card and press Enter. Give two cards the same name to join them; leave strangers blank. You can name while photos are still being analysed.
+4. Press **Copy into folders**. Copies go to `PHOTOS_DIR/_sorted/`:
+   - `<Friend>/`: every photo or video that friend is in (a group shot goes into each friend's folder)
+   - `Places & nature/`: no recognisable face
+   - `Other people/`: faces, but no named friend
+   - `Screenshots & documents/`, and `Could not read/` for files the browser can't open
+   Originals are never moved or changed. On APFS the copies are clones and take almost no space. Running it again skips files already copied.
+
+Progress and names are saved in `PHOTOS_DIR/.sorter-cache/` (with the HEIC conversions), so closing the tab loses nothing. Self-checks: `node faces.test.mjs` and `node server.test.mjs`.
+
+The SFace model isn't in git; get it with:
+
+```bash
+curl -L -o public/models/sface.onnx https://huggingface.co/opencv/face_recognition_sface/resolve/main/face_recognition_sface_2021dec.onnx
+```
+
+---
+
 # Eye Photo Sorter
 
 A web app that sorts a folder of photos into receipts, screenshots, documents, people, pets, blurry shots, closed eyes, duplicates and best shots, entirely in your browser. Drop a folder on the page and watch it work, with live speed numbers. No photo is uploaded.

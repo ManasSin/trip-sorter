@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Eye Photo Sorter</title>
+    <title>Trip Sorter</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -16,11 +16,14 @@
     <header class="top">
       <div class="brand">
         <span class="logo" aria-hidden="true"></span>
-        <span>Eye <em>in the browser</em></span>
+        <span>Trip sorter <em id="folder"></em></span>
       </div>
       <div class="status">
         <span id="backend" class="pill">loading…</span>
         <span id="model" class="pill muted">model: —</span>
+        <span id="saved" class="pill muted"></span>
+        <span id="export-status" class="mono muted"></span>
+        <button id="export" class="btn" disabled>Copy into folders</button>
       </div>
     </header>
 
@@ -30,18 +33,8 @@
           <div class="drop-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="44" height="44" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="m21 16-5-5-8 8"/></svg>
           </div>
-          <h1>Drop a folder of photos</h1>
-          <p>Everything runs on this device with LiteRT.js. Nothing is uploaded.</p>
-          <div class="drop-actions">
-            <label class="btn">
-              Choose folder
-              <input id="pick-folder" type="file" webkitdirectory multiple hidden />
-            </label>
-            <label class="btn ghost">
-              Choose files
-              <input id="pick-files" type="file" accept="image/*" multiple hidden />
-            </label>
-          </div>
+          <h1 id="drop-title">Getting your trip ready</h1>
+          <p id="drop-text">Looking for photos and videos… Everything runs on this Mac. Nothing is uploaded.</p>
           <div id="load" class="load" hidden>
             <div class="bar"><span id="load-bar"></span></div>
             <span id="load-text">Downloading model…</span>
@@ -102,8 +95,6 @@
       <img id="detail-img" alt="" />
       <div id="detail-body"></div>
     </aside>
-
-    <div id="dropveil" class="dropveil" hidden><span>Drop to analyze</span></div>
 
     <script type="module" src="/src/main.js"></script>
   </body>
