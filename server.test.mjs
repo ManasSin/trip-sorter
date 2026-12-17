@@ -31,6 +31,18 @@ try {
   const heic = await get(`/media?p=${encodeURIComponent("b/x.heic")}`);
   assert.equal(heic.headers.get("content-type"), "image/jpeg");
 
+  const raw = await get(`/media?raw&p=${encodeURIComponent("b/x.heic")}`);
+  assert.equal(raw.headers.get("content-type"), "image/heic");
+  assert.deepEqual(Buffer.from(await raw.arrayBuffer()), readFileSync(path.join(root, "b", "x.heic"))); // untouched original
+
+  const thumb = await get(`/media?thumb&p=${encodeURIComponent("b/x.heic")}`);
+  assert.equal(thumb.headers.get("content-type"), "image/jpeg");
+  assert.ok(existsSync(path.join(root, ".sorter-cache", "thumbs")));
+  assert.equal((await get(`/media?thumb&p=${encodeURIComponent("a/clip.mp4")}`)).headers.get("content-type"), "video/mp4"); // videos aren't thumbnailed here
+
+  assert.equal((await get("/reveal", { method: "POST", body: JSON.stringify({ p: "../outside.jpg" }) })).status, 400);
+  assert.ok(list.files.every((f) => Number.isInteger(f.t)));
+
   const part = await get(`/media?p=${encodeURIComponent("a/clip.mp4")}`, { headers: { Range: "bytes=2-4" } });
   assert.equal(part.status, 206);
   assert.equal(await part.text(), "234");

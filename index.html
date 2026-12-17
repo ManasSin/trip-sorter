@@ -84,7 +84,14 @@
 
         <div id="summary" class="summary" hidden></div>
 
-        <nav id="chips" class="chips"></nav>
+        <div class="gallery-bar">
+          <nav id="chips" class="chips"></nav>
+          <label class="zoom" title="Photo size">
+            <span aria-hidden="true">▫</span>
+            <input id="zoom" type="range" min="80" max="360" step="10" value="160" aria-label="Photo size" />
+            <span aria-hidden="true">◻</span>
+          </label>
+        </div>
 
         <div id="view"></div>
       </section>
@@ -95,6 +102,21 @@
       · face recognition by <a href="https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface" target="_blank" rel="noopener">OpenCV SFace</a>
       · based on <a href="https://github.com/andrisgauracs/eye-photo-sorter" target="_blank" rel="noopener">Eye Photo Sorter by Andris Gauračs</a>
     </footer>
+
+    <div id="viewer" class="viewer" hidden>
+      <div class="viewer-bar">
+        <div class="viewer-title"><b id="v-name"></b><span id="v-date"></span></div>
+        <div class="viewer-actions">
+          <span id="v-pos" class="mono muted"></span>
+          <button id="v-finder" class="btn ghost" title="Show in Finder">Show in Finder</button>
+          <button id="v-info" class="btn ghost" title="Info (I)">Info</button>
+          <button id="v-close" class="close" aria-label="Close (Esc)">×</button>
+        </div>
+      </div>
+      <button id="v-prev" class="nav prev" aria-label="Previous (←)">‹</button>
+      <div id="v-stage" class="stage"></div>
+      <button id="v-next" class="nav next" aria-label="Next (→)">›</button>
+    </div>
 
     <aside id="detail" class="detail" hidden>
       <button id="detail-close" class="close" aria-label="Close">×</button>

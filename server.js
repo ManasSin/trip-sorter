@@ -12,7 +12,7 @@ const run = promisify(execFile);
 const IMAGE = /\.(jpe?g|png|webp|heic|heif)$/i;
 const VIDEO = /\.(mp4|mov|m4v)$/i;
 const HEIC = /\.(heic|heif)$/i;
-const TYPES = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", mp4: "video/mp4", mov: "video/quicktime", m4v: "video/mp4" };
+const TYPES = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", mp4: "video/mp4", mov: "video/quicktime", m4v: "video/mp4", heic: "image/heic", heif: "image/heif" };
 export const OUT_DIR = "_sorted";
 const CACHE_DIR = ".sorter-cache";
 
@@ -40,7 +40,8 @@ export function photoApi(rootDir) {
         const full = path.join(dir, e.name);
         if (e.isDirectory()) await walk(full);
         else if (IMAGE.test(e.name) || VIDEO.test(e.name)) {
-          files.push({ p: path.relative(root, full), size: (await stat(full)).size, video: VIDEO.test(e.name) });
+          const st = await stat(full);
+          files.push({ p: path.relative(root, full), size: st.size, video: VIDEO.test(e.name), t: Math.round(st.mtimeMs / 1000) });
         }
       }
     };
@@ -49,12 +50,14 @@ export function photoApi(rootDir) {
     return { root, files };
   }
 
-  // HEIC -> JPEG with macOS's built-in sips, cached on the same drive. A few at a time so the grid doesn't swamp it.
+  // Photo -> JPEG of at most `side` px with macOS's built-in sips, cached on the same drive:
+  // HEIC for the browser (2048) and small gallery thumbnails. A few at a time so the grid doesn't swamp it.
   const converting = new Map();
   let slots = 4;
   const waiters = [];
-  async function heicJpeg(src) {
-    const out = path.join(cache, "heic", createHash("sha1").update(src).digest("hex") + ".jpg");
+  async function jpeg(src, side = 2048) {
+    const hash = createHash("sha1").update(src).digest("hex");
+    const out = side === 2048 ? path.join(cache, "heic", `${hash}.jpg`) : path.join(cache, "thumbs", `${hash}-${side}.jpg`);
     try { await stat(out); return out; } catch {}
     if (!converting.has(out)) {
       converting.set(out, (async () => {
@@ -63,7 +66,7 @@ export function photoApi(rootDir) {
         try {
           await mkdir(path.dirname(out), { recursive: true });
           const tmp = `${out}.${process.pid}.tmp.jpg`;
-          await run("sips", ["-s", "format", "jpeg", "-s", "formatOptions", "85", "-Z", "2048", src, "--out", tmp]);
+          await run("sips", ["-s", "format", "jpeg", "-s", "formatOptions", "85", "-Z", String(side), src, "--out", tmp]);
           await rename(tmp, out);
           return out;
         } finally {
@@ -147,7 +150,14 @@ export function photoApi(rootDir) {
 
     if (req.method === "GET" && url.pathname === "/media") {
       const src = inside(url.searchParams.get("p"));
-      return sendFile(req, res, HEIC.test(src) ? await heicJpeg(src) : src);
+      if (url.searchParams.has("raw")) return sendFile(req, res, src); // the original bytes, for dragging out at full size
+      if (url.searchParams.has("thumb") && IMAGE.test(src)) return sendFile(req, res, await jpeg(src, 480));
+      return sendFile(req, res, HEIC.test(src) ? await jpeg(src) : src);
+    }
+
+    if (req.method === "POST" && url.pathname === "/reveal") {
+      await run("open", ["-R", inside(JSON.parse(await body(req)).p)]); // selects the file in a Finder window
+      return json({ ok: true });
     }
 
     if (url.pathname === "/state") {

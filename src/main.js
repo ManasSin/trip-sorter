@@ -179,7 +179,9 @@ async function start() {
   $("drop-text").textContent = `${list.files.length - videos} photos and ${videos} videos in ${root}`;
 
   for (const f of list.files) {
-    const item = { index: items.length, path: f.p, size: f.size, video: f.video, url: mediaUrl(f.p), thumb: null, analysis: null, faces: [], ms: 0, error: null };
+    // Name times are local clock times stored as UTC; shift modified times the same way so both sort and print alike.
+    const t = dateOf(f.p) ?? (f.t != null ? f.t - new Date(f.t * 1000).getTimezoneOffset() * 60 : 0);
+    const item = { index: items.length, path: f.p, size: f.size, video: f.video, t, url: mediaUrl(f.p), thumb: null, analysis: null, faces: [], ms: 0, error: null };
     const s = saved.items?.[f.p];
     if (s) {
       try {
@@ -433,12 +435,23 @@ function nameGroup(person, value) {
 // ---------- rendering ----------
 
 function makeTile(item) {
-  const el = document.createElement("button");
+  const el = document.createElement("div");
   el.className = "tile";
-  el.innerHTML = `<img loading="lazy" decoding="async" alt="">`;
-  if (!item.video) el.querySelector("img").src = item.url;
+  el.tabIndex = 0;
+  el.setAttribute("role", "button");
+  el.innerHTML = `<img loading="lazy" decoding="async" alt="" draggable="false">
+    <span class="reveal" role="button" tabindex="0" title="Show in Finder" aria-label="Show in Finder">${FINDER_ICON}</span>`;
+  if (!item.video) el.querySelector("img").src = `${item.url}&thumb`;
   el.title = item.path;
-  el.addEventListener("click", () => showDetail(item));
+  el.item = item;
+  el.draggable = true;
+  el.addEventListener("dragstart", (e) => dragOut(e, item, el.querySelector("img")));
+  el.addEventListener("click", (e) => (e.target.closest(".reveal") ? reveal(item) : openViewer(item)));
+  el.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    e.target.closest(".reveal") ? reveal(item) : openViewer(item);
+  });
   return el;
 }
 
@@ -512,6 +525,27 @@ function grid(list) {
   g.className = "grid";
   g.append(...list.map((it) => it.tile));
   return g;
+}
+
+const DAY = new Intl.DateTimeFormat(undefined, { weekday: "short", day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+
+/** Photos-style library: oldest first, one section per day. */
+function gallery(list) {
+  const box = document.createElement("div");
+  box.className = "gallery";
+  const days = new Map();
+  for (const it of [...list].sort((a, b) => a.t - b.t || a.index - b.index)) {
+    const key = it.t ? DAY.format(it.t * 1000) : "No date";
+    (days.get(key) ?? days.set(key, []).get(key)).push(it);
+  }
+  for (const [day, its] of days) {
+    const sec = document.createElement("section");
+    sec.className = "day";
+    sec.innerHTML = `<h3>${escape(day)} <span>${its.length}</span></h3>`;
+    sec.append(grid(its));
+    box.append(sec);
+  }
+  return box;
 }
 
 function faceThumb(face, size = 96) {
@@ -626,7 +660,7 @@ function render() {
   let content;
 
   if (view === "all") {
-    content = grid(items);
+    content = gallery(items);
   } else if (view === "friends") {
     // Rebuild only when something changed, and never under someone typing a name.
     if (host.dataset.friendsVersion === String(friendsVersion)) return;
@@ -645,7 +679,7 @@ function render() {
   } else if (view === "best") {
     content = grid(matching(cat).sort((a, b) => b.analysis.scores.aesthetic - a.analysis.scores.aesthetic));
   } else {
-    content = grid(matching(cat));
+    content = gallery(matching(cat));
   }
 
   if (view !== "all" && view !== "friends" && !content.querySelector(".tile")) {
@@ -851,7 +885,108 @@ function escape(s) {
 }
 
 $("detail-close").addEventListener("click", () => { $("detail").hidden = true; });
-addEventListener("keydown", (e) => { if (e.key === "Escape") $("detail").hidden = true; });
+addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  if (!$("detail").hidden) $("detail").hidden = true;
+  else closeViewer();
+});
+
+// ---------- viewer, Finder, drag-out ----------
+
+const FINDER_ICON = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>`;
+const MIME = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", heic: "image/heic", heif: "image/heif", mp4: "video/mp4", m4v: "video/mp4", mov: "video/quicktime" };
+const fileName = (item) => item.path.split("/").pop();
+
+function reveal(item) {
+  fetch("/api/reveal", { method: "POST", body: JSON.stringify({ p: item.path }) })
+    .then((r) => { if (!r.ok) throw new Error(r.status); })
+    .catch((err) => console.warn("Show in Finder failed", item.path, err));
+}
+
+// Chrome turns a DownloadURL drag into a real file when it's dropped on Finder or another app:
+// the original bytes at full size (HEIC stays HEIC), not the thumbnail on screen.
+function dragOut(e, item, img) {
+  const name = fileName(item);
+  const type = MIME[name.split(".").pop().toLowerCase()] ?? "application/octet-stream";
+  e.dataTransfer.setData("DownloadURL", `${type}:${name}:${location.origin}${item.url}&raw`);
+  e.dataTransfer.effectAllowed = "copy";
+  if (img?.complete && img.naturalWidth) e.dataTransfer.setDragImage(img, img.offsetWidth / 2, img.offsetHeight / 2);
+}
+
+let viewing = null; // { list, i }
+
+function openViewer(item) {
+  const list = [...$("view").querySelectorAll(".tile")].map((t) => t.item);
+  viewing = { list, i: Math.max(0, list.indexOf(item)) };
+  $("viewer").hidden = false;
+  document.body.classList.add("viewing");
+  showViewed();
+}
+
+function closeViewer() {
+  if (!viewing) return;
+  $("v-stage").replaceChildren(); // stops a playing video
+  $("viewer").hidden = true;
+  document.body.classList.remove("viewing");
+  viewing.list[viewing.i]?.tile.focus({ preventScroll: true });
+  viewing = null;
+}
+
+function step(d) {
+  if (!viewing) return;
+  const i = viewing.i + d;
+  if (i < 0 || i >= viewing.list.length) return;
+  viewing.i = i;
+  showViewed();
+}
+
+function showViewed() {
+  const { list, i } = viewing;
+  const item = list[i];
+  let media;
+  if (item.video) {
+    media = document.createElement("video");
+    Object.assign(media, { src: item.url, controls: true, autoplay: true, playsInline: true });
+    if (item.thumb) media.poster = item.thumb;
+  } else {
+    media = document.createElement("img");
+    media.src = item.url;
+    media.alt = fileName(item);
+  }
+  media.draggable = true;
+  media.addEventListener("dragstart", (e) => dragOut(e, item, media.tagName === "IMG" ? media : null));
+  $("v-stage").replaceChildren(media);
+  $("v-name").textContent = fileName(item);
+  $("v-date").textContent = item.t ? new Date(item.t * 1000).toLocaleString(undefined, { dateStyle: "full", timeStyle: "short", timeZone: "UTC" }) : "";
+  $("v-pos").textContent = `${i + 1} / ${list.length}`;
+  $("v-prev").disabled = i === 0;
+  $("v-next").disabled = i === list.length - 1;
+  if (!$("detail").hidden) showDetail(item);
+  for (const n of [list[i - 1], list[i + 1]]) if (n && !n.video) new Image().src = n.url; // next photo opens instantly
+}
+
+$("v-prev").addEventListener("click", () => step(-1));
+$("v-next").addEventListener("click", () => step(1));
+$("v-close").addEventListener("click", closeViewer);
+$("v-finder").addEventListener("click", () => viewing && reveal(viewing.list[viewing.i]));
+$("v-info").addEventListener("click", () => {
+  if (!viewing) return;
+  if ($("detail").hidden) showDetail(viewing.list[viewing.i]);
+  else $("detail").hidden = true;
+});
+$("v-stage").addEventListener("click", (e) => { if (e.target === e.currentTarget) closeViewer(); });
+addEventListener("keydown", (e) => {
+  if (!viewing || e.target.closest?.("input, textarea")) return;
+  if (e.key === "ArrowLeft") step(-1);
+  else if (e.key === "ArrowRight") step(1);
+  else if (e.key === "i" || e.key === "I") $("v-info").click();
+});
+
+const zoom = $("zoom");
+const applyZoom = () => document.documentElement.style.setProperty("--tile", `${zoom.value}px`);
+zoom.value = localStorage.getItem("tile-size") ?? zoom.value;
+applyZoom();
+zoom.addEventListener("input", () => { applyZoom(); localStorage.setItem("tile-size", zoom.value); });
 
 // ---------- copy into folders ----------
 

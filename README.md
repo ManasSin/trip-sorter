@@ -61,6 +61,12 @@ PHOTOS_DIR="$PWD/sample-photos" npm run dev
    - You can start naming while analysis is still running.
 4. **Press Copy into folders.** It shows how many files go where and asks before copying anything.
 
+**Browsing like a photo library:**
+- Every view is a gallery grouped by day, oldest first. The slider at the top right sets the photo size.
+- Click a photo or video to open it full screen. Use ← → to move between items, `I` for details and `Esc` to close.
+- The folder button on a tile (shown on hover), or **Show in Finder** in the viewer, selects the original file in Finder.
+- Drag a tile, or the photo in the viewer, onto Finder or another app to drop the **original file at full size**. HEIC stays HEIC. This needs Chrome or Edge; apps that don't accept dragged files from the browser won't take the drop.
+
 ## Where the photos go
 
 Copies go to `PHOTOS_DIR/_sorted/`:
@@ -154,7 +160,8 @@ All routes live under `/api` on the dev server and only work while `PHOTOS_DIR` 
 | Method | Route | Does |
 |---|---|---|
 | `GET` | `/api/list` | `{ root, files: [{ p, size, video }] }`, sorted. Skips dot-files and `_sorted/`. |
-| `GET` | `/api/media?p=<relative path>` | Serves the file, with `Range` support for video. HEIC comes back as cached JPEG. |
+| `GET` | `/api/media?p=<relative path>` | Serves the file, with `Range` support for video. HEIC comes back as cached JPEG. Add `&thumb` for a 480 px JPEG thumbnail, or `&raw` for the original bytes. |
+| `POST` | `/api/reveal` | Body `{ p: "<relative path>" }`. Selects the file in Finder. |
 | `GET` / `PUT` | `/api/state` | Reads or replaces the saved progress JSON. `PUT` rejects anything that isn't valid JSON (`400`), so a broken save never overwrites a good one. |
 | `POST` | `/api/export` | Body `{ groups: { "<folder>": ["<relative path>", …] } }`. Starts copying in the background. |
 | `GET` | `/api/export` | Copy progress: `{ running, done, total, copied, skipped, errors, out }`. |
@@ -169,6 +176,7 @@ Everything is written inside `PHOTOS_DIR`:
 |---|---|---|
 | `.sorter-cache/state.json` | Analyses, face embeddings, video thumbnails and **your friend names**. About 30 KB per photo. | Yes, but you lose the analysis and the names. |
 | `.sorter-cache/heic/*.jpg` | HEIC photos converted for the browser, max 2048 px. | Yes; they're recreated on demand. |
+| `.sorter-cache/thumbs/*.jpg` | Gallery thumbnails, max 480 px. | Yes; they're recreated on demand. |
 | `_sorted/` | The copies, created when you press **Copy into folders**. | Yes. The originals are separate. |
 
 Bump `STATE_VERSION` in `src/main.js` whenever the meaning of a saved analysis changes. Older results are then analysed again automatically, and names are kept.
