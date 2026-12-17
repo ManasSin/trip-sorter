@@ -75,7 +75,7 @@ Copies go to `PHOTOS_DIR/_sorted/`:
 
 **Safety:**
 - **Originals are never moved, renamed or changed.**
-- On an APFS drive (the macOS default) the copies are **clones**. They look like normal files but share storage with the originals, so they take almost no extra space.
+- On an APFS drive (the macOS default) the copies are **clones**. They look like normal files but share storage with the originals, so they take almost no extra space. Finder's Get Info and `du` still show the full size; check the drive's free space instead.
 - Pressing the button again skips files that are already there.
 - If two different files would land on the same name in one folder, the second gets its source folder as a prefix.
 

@@ -118,7 +118,7 @@ Tell them:
 
 Conventions:
 - Plain ES modules, no TypeScript, no framework. Keep it that way.
-- Keep originals read-only: copies use `COPYFILE_EXCL | COPYFILE_FICLONE`.
+- Keep originals read-only: copies go through `cloneFile()` (`cp -c`, an APFS clone). Don't switch back to Node's `COPYFILE_FICLONE`: on macOS it silently makes full copies.
 - Every path coming from the browser must go through `inside()` in `server.js`.
 - Run `npm test` after any change to `src/faces.js` or `server.js`. Add a check to the matching `*.test.mjs` for new logic.
 - In dev, inspect results from the browser console with `window.app.items` and `window.app.people()`.

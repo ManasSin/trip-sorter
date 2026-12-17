@@ -1,8 +1,8 @@
 // Local API for the trip sorter, mounted on the Vite dev server at /api.
 // It reads photos from PHOTOS_DIR, converts HEIC for the browser, saves progress,
 // and copies (never moves) originals into PHOTOS_DIR/_sorted/<group>/.
-import { readdir, stat, mkdir, copyFile, writeFile, readFile, rename } from "node:fs/promises";
-import { createReadStream, constants } from "node:fs";
+import { readdir, stat, mkdir, writeFile, readFile, rename } from "node:fs/promises";
+import { createReadStream } from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createHash } from "node:crypto";
@@ -100,6 +100,14 @@ export function photoApi(rootDir) {
     return Buffer.concat(chunks).toString("utf8");
   }
 
+  // Node's COPYFILE_FICLONE never clones on macOS (it silently makes a full copy), so use
+  // cp -c: clonefile(2) on APFS, sharing storage with the original; a normal copy elsewhere.
+  async function cloneFile(src, dst) {
+    const exists = await stat(dst).then(() => true, (e) => { if (e.code === "ENOENT") return false; throw e; });
+    if (exists) throw Object.assign(new Error("exists"), { code: "EEXIST" });
+    await run("/bin/cp", ["-c", "-n", src, dst]);
+  }
+
   // Copying runs in the background; the page polls its progress.
   let job = { running: false, done: 0, total: 0, copied: 0, skipped: 0, errors: [], out: path.join(root, OUT_DIR) };
 
@@ -120,8 +128,7 @@ export function photoApi(rootDir) {
     for (const t of tasks) {
       try {
         await mkdir(path.dirname(t.dst), { recursive: true });
-        // FICLONE: on APFS the copy is a clone that shares storage with the original; elsewhere a normal copy.
-        await copyFile(t.src, t.dst, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+        await cloneFile(t.src, t.dst);
         job.copied++;
       } catch (err) {
         if (err.code === "EEXIST" && (await stat(t.dst)).size === (await stat(t.src)).size) job.skipped++; // copied by an earlier run
